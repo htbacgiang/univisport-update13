@@ -8,6 +8,7 @@ import {
   canLoadGa4WithConsent,
   fetchTrackingConfig,
   getDefaultTrackingConfig,
+  TRACKING_CONFIG_EVENT,
 } from "../../lib/tracking-config";
 import type { TrackingConfig } from "../../types/tracking";
 
@@ -27,8 +28,18 @@ const GoogleAnalytics = () => {
         if (active) setConfig(getDefaultTrackingConfig());
       });
 
+    const handleConfigUpdated = (event: Event) => {
+      const nextConfig = (event as CustomEvent<{ config?: TrackingConfig }>).detail?.config;
+      if (active && nextConfig) {
+        setConfig(nextConfig);
+      }
+    };
+
+    window.addEventListener(TRACKING_CONFIG_EVENT, handleConfigUpdated);
+
     return () => {
       active = false;
+      window.removeEventListener(TRACKING_CONFIG_EVENT, handleConfigUpdated);
     };
   }, []);
 
@@ -37,37 +48,73 @@ const GoogleAnalytics = () => {
     [config, isAccepted, mounted]
   );
 
+  const measurementId = config.ga4.measurementId.trim();
+  const isGtmId = /^GTM-/i.test(measurementId);
+
   useEffect(() => {
-    if (!shouldLoadGa4) return;
+    if (!shouldLoadGa4 || !measurementId) return;
 
     const handleRouteChange = (url: string) => {
-      window.gtag?.("config", config.ga4.measurementId, {
+      if (isGtmId) {
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push({
+          event: "page_view",
+          page_path: url,
+        });
+        return;
+      }
+
+      window.gtag?.("config", measurementId, {
         page_path: url,
       });
     };
 
     router.events.on("routeChangeComplete", handleRouteChange);
     return () => router.events.off("routeChangeComplete", handleRouteChange);
-  }, [config.ga4.measurementId, router.events, shouldLoadGa4]);
+  }, [isGtmId, measurementId, router.events, shouldLoadGa4]);
 
-  if (!shouldLoadGa4) return null;
+  if (!shouldLoadGa4 || !measurementId) return null;
 
-  const measurementId = config.ga4.measurementId;
+  const encodedId = encodeURIComponent(measurementId);
+  const serializedId = JSON.stringify(measurementId);
 
-  // lazyOnload: chỉ tải gtag.js sau sự kiện window.onload + lúc trình duyệt rảnh,
+  // lazyOnload: chỉ tải script sau sự kiện window.onload + lúc trình duyệt rảnh,
   // không tranh băng thông/CPU với ảnh hero và hydration.
+  if (isGtmId) {
+    return (
+      <>
+        <Script id="google-analytics" strategy="lazyOnload">
+          {`
+            window.dataLayer = window.dataLayer || [];
+            window.dataLayer.push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' });
+            function gtag() { window.dataLayer.push(arguments); }
+            window.gtag = window.gtag || gtag;
+            gtag('js', new Date());
+          `}
+        </Script>
+        <Script
+          id="google-tag-manager"
+          src={`https://www.googletagmanager.com/gtm.js?id=${encodedId}`}
+          strategy="lazyOnload"
+        />
+      </>
+    );
+  }
+
   return (
     <>
       <Script
-        src={`https://www.googletagmanager.com/gtag/js?id=${measurementId}`}
+        id="google-analytics-gtag"
+        src={`https://www.googletagmanager.com/gtag/js?id=${encodedId}`}
         strategy="lazyOnload"
       />
       <Script id="google-analytics" strategy="lazyOnload">
         {`
           window.dataLayer = window.dataLayer || [];
-          function gtag() { dataLayer.push(arguments); }
+          function gtag() { window.dataLayer.push(arguments); }
+          window.gtag = window.gtag || gtag;
           gtag('js', new Date());
-          gtag('config', '${measurementId}');
+          gtag('config', ${serializedId});
         `}
       </Script>
     </>
